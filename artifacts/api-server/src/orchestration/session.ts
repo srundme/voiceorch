@@ -205,6 +205,8 @@ interface ActiveSession {
    *  (e.g. "network_drop"). Prevents re-scheduling another callback when a retry call
    *  itself drops — enforces the single-retry-only invariant. */
   sourceCallbackReason: string | null;
+  /** "inbound" when the person called us, "outbound" when we dialed them. */
+  callDirection: CallDirection;
   /** Name latched mid-call via latchCallerName (caller said "my name is X").
    *  Used to guard against LLM-extraction contamination at call-end. */
   callerNameLatchedThisCall: string | null;
@@ -2712,6 +2714,7 @@ export async function createSession(params: {
     agentLlmModel:        agent.llmModel ?? "",
     campaignLeadId:       params.campaignLeadId ?? null,
     sourceCallbackReason: params.sourceCallbackReason ?? null,
+    callDirection,
     squadRunId:           attachedSquadRunId,
     squadId:              attachedSquadId,
     memoryOwnerAgentId,
@@ -3641,9 +3644,14 @@ export async function endSession(sessionId: string, reason?: string): Promise<vo
       const wasUnexpectedDrop = !session.naturalEndTriggered && !session.wasTransferred && !conversationCompleted;
       const isRealPhoneCall = session.callerPhone && !session.callerPhone.startsWith("webcall:");
       const isNetworkDropRetry = session.sourceCallbackReason === "network_drop";
+      // Never ring someone back after a call THEY made to us: a short inbound
+      // call that ends without a goodbye is usually a deliberate hang-up (e.g. a
+      // campaign lead returning a missed call), not a network drop. Redialing
+      // them bypassed the campaign's attempt limit.
+      const isOutboundCall = session.callDirection === "outbound";
       const hasFarewellEnding = transcriptHasFarewellEnding(transcript);
       const hasConversationContent = metricsAcc.count > 0;
-      if (ag && effects.autoRedial && autoRedialCfg?.enabled && wasUnexpectedDrop && !hasFarewellEnding && hasConversationContent && isRealPhoneCall && !isCampaignCall && !isNetworkDropRetry) {
+      if (ag && effects.autoRedial && autoRedialCfg?.enabled && wasUnexpectedDrop && !hasFarewellEnding && hasConversationContent && isRealPhoneCall && isOutboundCall && !isCampaignCall && !isNetworkDropRetry) {
         void scheduleNetworkDropCallback({
           agentId:  ag.id,
           toNumber: session.callerPhone!,
@@ -3654,7 +3662,9 @@ export async function endSession(sessionId: string, reason?: string): Promise<vo
         });
       } else if (ag && autoRedialCfg?.enabled && !session.naturalEndTriggered && !session.wasTransferred && isRealPhoneCall && !isCampaignCall && !isNetworkDropRetry) {
         const tail = transcript.slice(-100);
-        if (conversationCompleted) {
+        if (!isOutboundCall) {
+          logger.info({ sessionId }, "Network-drop suppressed: inbound call (the caller hung up on us)");
+        } else if (conversationCompleted) {
           logger.info({ sessionId, tail }, "Network-drop suppressed: conversation already completed (closing signal)");
         } else if (hasFarewellEnding) {
           logger.info({ sessionId, tail }, "Network-drop suppressed: farewell detected in transcript tail");

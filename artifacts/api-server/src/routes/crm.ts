@@ -613,6 +613,7 @@ router.post("/crm/connections/:id/import", requireAuth, clientContext, async (re
   let dncBlocked      = 0;
 
   const toInsert: (typeof campaignLeadsTable.$inferInsert)[] = [];
+  const seenInImport = new Set<string>(); // same number twice in one import → one lead
 
   for (const contact of body.contacts) {
     // Resolve phone — prefer the mapped raw field, then the structured phone, then any rawField
@@ -635,6 +636,8 @@ router.post("/crm/connections/:id/import", requireAuth, clientContext, async (re
     });
 
     if (dupResult.action === "skip" || dupResult.action === "reject") { duplicatesFound++; continue; }
+    if (duplicatePolicy !== "ignore" && seenInImport.has(normResult.normalized)) { duplicatesFound++; continue; }
+    seenInImport.add(normResult.normalized);
 
     // Build leadData — structured fields + all rawFields + CRM identity for writeback
     const leadData: Record<string, string> = {

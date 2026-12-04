@@ -298,6 +298,11 @@ router.post("/campaigns/:id/batches", async (req, res): Promise<void> => {
   let dncBlocked    = 0;
   let invalidPhones = 0;
   let duplicatesFound = 0;
+  // Numbers already accepted from THIS file. checkDuplicate only sees rows
+  // already in the database, and this file's rows are inserted after the loop,
+  // so without this a number repeated in one CSV became several leads, each
+  // with its own attempts.
+  const seenInFile = new Set<string>();
 
   for (let i = 0; i < rawLeads.length; i++) {
     const row     = rawLeads[i]!;
@@ -336,6 +341,22 @@ router.post("/campaigns/:id/batches", async (req, res): Promise<void> => {
       continue;
     }
 
+    const repeatedInFile = seenInFile.has(normResult.normalized);
+    if (repeatedInFile && duplicatePolicy !== "ignore") {
+      duplicatesFound++;
+      if (duplicatePolicy === "reject_with_report") {
+        errorEntries.push({
+          phone:           rawPhone,
+          normalizedPhone: normResult.normalized,
+          reason:          "duplicate_phone",
+          existingLeadId:  0,
+          rowIndex:        i,
+        });
+      }
+      continue;
+    }
+    seenInFile.add(normResult.normalized);
+
     const name  = (row[nameField]  ?? row["name"]  ?? "").trim() || null;
     const email = (row[emailField] ?? row["email"] ?? "").trim() || null;
     const leadData: Record<string, string> = {};
@@ -350,7 +371,7 @@ router.post("/campaigns/:id/batches", async (req, res): Promise<void> => {
       email,
       leadData,
       source:          "csv",
-      ...(dupResult.isDuplicate ? { duplicateStatus: "duplicate" } : {}),
+      ...(dupResult.isDuplicate || repeatedInFile ? { duplicateStatus: "duplicate" } : {}),
     });
   }
 
@@ -466,6 +487,7 @@ router.post("/campaigns/:id/validate-leads", async (req, res): Promise<void> => 
 
   // Preview up to 200 rows to avoid timeouts; show all counts
   const previewLimit = 200;
+  const seenInFile = new Set<string>();
 
   for (let i = 0; i < leads.length; i++) {
     const row      = leads[i]!;
@@ -496,7 +518,8 @@ router.post("/campaigns/:id/validate-leads", async (req, res): Promise<void> => 
         campaignId,
         policy,
       });
-      isDuplicate = dupResult.isDuplicate;
+      isDuplicate = dupResult.isDuplicate || seenInFile.has(normResult.normalized);
+      seenInFile.add(normResult.normalized);
     }
 
     let status: "valid" | "warning" | "error" = "valid";
@@ -508,7 +531,7 @@ router.post("/campaigns/:id/validate-leads", async (req, res): Promise<void> => 
       invalidRows++;
     } else if (isDuplicate) {
       status = "warning";
-      errors.push("Duplicate phone in campaign");
+      errors.push("Duplicate phone (already in this campaign or earlier in this file)");
       duplicateRows++;
     } else {
       validRows++;
