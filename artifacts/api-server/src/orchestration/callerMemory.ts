@@ -2753,6 +2753,28 @@ export async function detectCallbackRequest(opts: {
 
   const scheduledAt = new Date(Date.now() + extracted.delayMinutes * 60_000);
 
+  // The agent's schedule_callback tool may already have booked this same
+  // request during the call. Keep ONE callback per person: move an existing
+  // pending one to the earlier time instead of adding a second call.
+  try {
+    const digits = (n: string) => n.replace(/\D/g, "").slice(-10);
+    const pending = await db
+      .select({ id: scheduledCallbacksTable.id, toNumber: scheduledCallbacksTable.toNumber, scheduledAt: scheduledCallbacksTable.scheduledAt })
+      .from(scheduledCallbacksTable)
+      .where(and(eq(scheduledCallbacksTable.agentId, agentId), eq(scheduledCallbacksTable.status, "pending")))
+      .limit(200);
+    const existing = pending.find((r) => digits(r.toNumber) === digits(toNumber));
+    if (existing) {
+      if (scheduledAt < existing.scheduledAt) {
+        await db.update(scheduledCallbacksTable).set({ scheduledAt }).where(eq(scheduledCallbacksTable.id, existing.id));
+      }
+      logger.info({ callId, agentId, existingId: existing.id }, "Callback request already scheduled — not adding a second one");
+      return;
+    }
+  } catch (err) {
+    logger.warn({ callId, agentId, err }, "Pending-callback check failed — scheduling anyway");
+  }
+
   try {
     await db.insert(scheduledCallbacksTable).values({
       agentId,

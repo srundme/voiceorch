@@ -673,6 +673,7 @@ router.post("/campaigns/:id/import-leads", async (req, res): Promise<void> => {
   let skipped  = 0;
   const errors: string[] = [];
   const toInsert: (typeof campaignLeadsTable.$inferInsert)[] = [];
+  const seenInFile = new Set<string>(); // last 10 digits; a repeated number becomes one lead
 
   for (const row of rawLeads) {
     const phone = (row[phoneField] ?? row["phone"] ?? "").trim();
@@ -681,6 +682,13 @@ router.post("/campaigns/:id/import-leads", async (req, res): Promise<void> => {
       if (errors.length < 20) errors.push(`Row skipped — missing phone column "${phoneField}"`);
       continue;
     }
+    const phoneKey = phone.replace(/\D/g, "").slice(-10);
+    if (phoneKey && seenInFile.has(phoneKey)) {
+      skipped++;
+      if (errors.length < 20) errors.push(`Row skipped — ${phone} appears more than once in this file`);
+      continue;
+    }
+    if (phoneKey) seenInFile.add(phoneKey);
     const name  = (row[nameField]  ?? row["name"]  ?? "").trim() || null;
     const email = (row[emailField] ?? row["email"] ?? "").trim() || null;
     const leadData: Record<string, string> = {};
